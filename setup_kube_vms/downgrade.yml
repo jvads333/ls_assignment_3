@@ -1,0 +1,29 @@
+---
+- name: Force Downgrade Kubernetes to v1.30
+  hosts: workers
+  become: yes
+  vars:
+    k8s_version: "1.30"
+    repo_string: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.asc] https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/ /"
+
+  tasks:
+    # 1. Ensure the repo is strictly pointing to 1.30
+    - name: Update Kubernetes Repository Source to v1.30
+      copy:
+        content: "{{ repo_string }}"
+        dest: /etc/apt/sources.list.d/kubernetes.list
+
+    - name: Update Apt Cache
+      apt:
+        update_cache: yes
+
+    # 2. Force install the specific version family (1.30.*)
+    - name: Force Downgrade Packages
+      shell: |
+        apt-get install -y --allow-downgrades kubelet=1.30.* kubeadm=1.30.* kubectl=1.30.*
+
+    # 3. Restart Kubelet to apply changes
+    - name: Restart Kubelet
+      systemd:
+        name: kubelet
+        state: restarted

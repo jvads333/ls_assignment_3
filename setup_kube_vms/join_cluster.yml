@@ -1,0 +1,101 @@
+---
+- name: Install Prerequisites and Join Cluster
+  hosts: workers
+  become: yes
+  gather_facts: yes
+
+  vars:
+    k8s_version: "1.31"
+    kubernetes_apt_repo: "https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/"
+    kube_key_url: "https://pkgs.k8s.io/core:/stable:/v{{ k8s_version }}/deb/Release.key"
+
+  tasks:
+
+    # --- 1. SYSTEM SETUP ---
+    - name: Disable swap immediately
+      command: swapoff -a
+      changed_when: false
+
+    - name: Comment out swap entries in /etc/fstab
+      replace:
+        path: /etc/fstab
+        regexp: '(^.*\s+swap\s+.*$)'
+        replace: '# \1'
+
+    - name: Install dependencies (including bridge-utils)
+      apt:
+        name: [apt-transport-https, ca-certificates, curl, gnupg, bridge-utils]
+        state: present
+        update_cache: yes
+
+    # --- 2. KERNEL MODULES ---
+    - name: Force load kernel modules
+      shell: |
+        modprobe overlay
+        modprobe br_netfilter
+      changed_when: false
+
+    - name: Persist kernel modules
+      copy:
+        content: |
+          overlay
+          br_netfilter
+        dest: /etc/modules-load.d/k8s.conf
+
+    # --- 3. SYSCTL CONFIGURATION ---
+    - name: Create sysctl config
+      copy:
+        content: |
+          net.bridge.bridge-nf-call-iptables  = 1
+          net.ipv4.ip_forward                 = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+        dest: /etc/sysctl.d/99-kubernetes-cri.conf
+
+    - name: Apply sysctl params
+      command: sysctl --system
+
+    # --- 4. K8S & CONTAINERD INSTALL ---
+    - name: Add Kubernetes apt key
+      ansible.builtin.apt_key:
+        url: "{{ kube_key_url }}"
+        state: present
+
+    - name: Add Kubernetes apt repository
+      apt_repository:
+        repo: "deb {{ kubernetes_apt_repo }} /"
+        filename: kubernetes
+
+    - name: Install containerd and kube tools
+      apt:
+        name: [containerd, conntrack, kubelet, kubeadm, kubectl]
+        state: present
+        update_cache: yes
+
+    - name: Create containerd directory
+      file:
+        path: /etc/containerd
+        state: directory
+
+    - name: Write containerd config (SystemdCgroup=true)
+      shell: |
+        containerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' > /etc/containerd/config.toml
+      args:
+        creates: /etc/containerd/config.toml
+
+    - name: Restart services
+      systemd:
+        name: "{{ item }}"
+        state: restarted
+        enabled: yes
+      loop:
+        - containerd
+        - kubelet
+
+    # --- 5. JOIN CLUSTER ---
+    - name: Join the Kubernetes Cluster
+      command: >
+        kubeadm join 10.10.10.21:6443 
+        --token 83xvhs.ysjziou5ozaoph2l 
+        --discovery-token-ca-cert-hash sha256:aab871d4172ce507b745e0b00caa3a11b4db915d134a87ab679383e37f8f09ca
+      args:
+        creates: /etc/kubernetes/kubelet.conf
